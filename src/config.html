@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>TAF Importer</title></head>
+<body>
+<div id="tafConfig" data-role="page" class="page type-interior pluginConfigurationPage">
+  <div data-role="content"><div class="content-primary">
+    <h2>TAF Importer</h2>
+    <form>
+      <p><label for="tafSource">TAF source (read-only is fine)</label><br><input is="emby-input" id="tafSource" required></p>
+      <p><label for="tafOutput">Separate audiobook output (writable)</label><br><input is="emby-input" id="tafOutput" required></p>
+      <p>Use absolute paths as seen by the Jellyfin server.</p>
+      <button is="emby-button" type="submit" class="raised button-submit block" disabled>Save</button>
+      <p role="status" aria-live="polite"></p>
+    </form>
+  </div></div>
+  <script>
+    (() => {
+      const page = document.querySelector('#tafConfig');
+      const id = '3fb7aaf1-27f0-4772-a45d-b443abad4e95';
+      const source = page.querySelector('#tafSource');
+      const output = page.querySelector('#tafOutput');
+      const button = page.querySelector('button');
+      const status = page.querySelector('[role=status]');
+      let config;
+      page.addEventListener('pageshow', async () => {
+        button.disabled = true;
+        try {
+          config = await ApiClient.getPluginConfiguration(id);
+          source.value = config.SourceDirectory || '';
+          output.value = config.OutputDirectory || '';
+          status.textContent = '';
+          button.disabled = false;
+        } catch { status.textContent = 'Could not load configuration.'; }
+      });
+      page.querySelector('form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (!config) return;
+        button.disabled = true;
+        try {
+          config.SourceDirectory = source.value.trim();
+          config.OutputDirectory = output.value.trim();
+          await ApiClient.updatePluginConfiguration(id, config);
+          status.textContent = 'Saved. Run the import under Scheduled Tasks.';
+        } catch { status.textContent = 'Configuration could not be saved.'; }
+        finally { button.disabled = false; }
+      });
+    })();
+  </script>
+</div>
+</body>
+</html>
