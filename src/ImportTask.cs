@@ -91,9 +91,10 @@ public sealed class ImportTask(IServerApplicationPaths paths, ILogger<ImportTask
 
     private async Task WriteStreamingTest(Plugin plugin, TafConfiguration config, string output, CancellationToken ct)
     {
-        var file = Normalize(config.TestFile);
-        if (!file.EndsWith(".taf", StringComparison.OrdinalIgnoreCase) || !File.Exists(file))
-            throw new InvalidOperationException("The test file must be an existing .taf file.");
+        var query = config.TestFile.Trim().Trim('"', '\'');
+        logger.LogInformation("TAF test file setting: {Query}", query);
+        var file = FindTestFile(query, ct);
+        logger.LogInformation("TAF test file found: {File}", file);
         if (string.IsNullOrWhiteSpace(config.ServerUrl))
             throw new InvalidOperationException("The server URL is empty.");
         if (string.IsNullOrEmpty(config.Secret))
@@ -110,6 +111,46 @@ public sealed class ImportTask(IServerApplicationPaths paths, ILogger<ImportTask
         var cover = Path.Combine(folder, "cover.png");
         if (!File.Exists(cover)) await TryCopyCover(Path.GetDirectoryName(file)!, name, cover, ct);
         logger.LogInformation("TAF streaming test stub written: {Stub}", stub);
+    }
+
+    private string FindTestFile(string query, CancellationToken ct)
+    {
+        if (Path.IsPathFullyQualified(query) && query.EndsWith(".taf", StringComparison.OrdinalIgnoreCase) && File.Exists(query))
+            return Path.GetFullPath(query);
+
+        var leaf = query.Replace('\\', '/').Split('/').Last();
+        var needle = leaf.EndsWith(".taf", StringComparison.OrdinalIgnoreCase) ? leaf[..^4] : leaf;
+        if (needle.Length < 3)
+            throw new InvalidOperationException($"Test file '{query}' was not found and is too short to search for.");
+
+        var roots = LibraryRoots().Distinct(StringComparer.Ordinal).ToList();
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            MatchCasing = MatchCasing.CaseInsensitive
+        };
+        var matches = new List<string>();
+        foreach (var root in roots)
+        {
+            ct.ThrowIfCancellationRequested();
+            foreach (var candidate in Directory.EnumerateFiles(root, "*.taf", options))
+            {
+                if (Path.GetFileNameWithoutExtension(candidate).Contains(needle, StringComparison.OrdinalIgnoreCase) && !matches.Contains(candidate))
+                    matches.Add(candidate);
+                if (matches.Count > 5) break;
+            }
+            if (matches.Count > 5) break;
+        }
+
+        var exact = matches.Where(m => Path.GetFileNameWithoutExtension(m).Equals(needle, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (exact.Count == 1) return exact[0];
+        if (matches.Count == 1) return matches[0];
+        if (matches.Count == 0)
+            throw new InvalidOperationException(
+                $"No .taf file matching '{needle}' found in {roots.Count} library folders: {string.Join(", ", roots)}");
+        throw new InvalidOperationException(
+            $"Several .taf files match '{needle}', use a more specific name: {string.Join(" | ", matches.Take(5))}");
     }
 
     private List<(string Root, string Prefix)> ResolveRoots(TafConfiguration config, string output)
