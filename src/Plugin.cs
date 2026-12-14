@@ -9,6 +9,7 @@ public sealed class TafConfiguration : BasePluginConfiguration
 {
     public string SourceDirectory { get; set; } = string.Empty;
     public string OutputDirectory { get; set; } = string.Empty;
+    public string LastOutputDirectory { get; set; } = string.Empty;
 }
 
 public sealed class Plugin : BasePlugin<TafConfiguration>, IHasWebPages

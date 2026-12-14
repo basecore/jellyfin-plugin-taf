@@ -1,15 +1,17 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="de">
 <head><meta charset="utf-8"><title>TAF Importer</title></head>
 <body>
 <div id="tafConfig" data-role="page" class="page type-interior pluginConfigurationPage">
   <div data-role="content"><div class="content-primary">
     <h2>TAF Importer</h2>
+    <p>Standard: Das Plugin durchsucht alle Ordner deiner Jellyfin-Bibliotheken nach TAF-Dateien und legt die Audiobooks im Jellyfin-Datenordner ab. Beide Felder sind optional.</p>
     <form>
-      <p><label for="tafSource">TAF source (read-only is fine)</label><br><input is="emby-input" id="tafSource" required></p>
-      <p><label for="tafOutput">Separate audiobook output (writable)</label><br><input is="emby-input" id="tafOutput" required></p>
-      <p>Use absolute paths as seen by the Jellyfin server.</p>
-      <button is="emby-button" type="submit" class="raised button-submit block" disabled>Save</button>
+      <p><label for="tafSource">Nur diesen Quellordner durchsuchen (optional)</label><br><input is="emby-input" id="tafSource" placeholder="leer = alle Bibliotheksordner"></p>
+      <p><label for="tafOutput">Ausgabeordner (optional, beschreibbar)</label><br><input is="emby-input" id="tafOutput" placeholder="leer = Jellyfin-Datenordner/taf-audiobooks"></p>
+      <p>Absolute Pfade aus Sicht des Jellyfin-Servers verwenden.</p>
+      <p>Letzter Ausgabeordner: <strong id="tafLast">noch kein Import gelaufen</strong></p>
+      <button is="emby-button" type="submit" class="raised button-submit block" disabled>Speichern</button>
       <p role="status" aria-live="polite"></p>
     </form>
   </div></div>
@@ -19,6 +21,7 @@
       const id = '3fb7aaf1-27f0-4772-a45d-b443abad4e95';
       const source = page.querySelector('#tafSource');
       const output = page.querySelector('#tafOutput');
+      const last = page.querySelector('#tafLast');
       const button = page.querySelector('button');
       const status = page.querySelector('[role=status]');
       let config;
@@ -28,9 +31,10 @@
           config = await ApiClient.getPluginConfiguration(id);
           source.value = config.SourceDirectory || '';
           output.value = config.OutputDirectory || '';
+          last.textContent = config.LastOutputDirectory || 'noch kein Import gelaufen';
           status.textContent = '';
           button.disabled = false;
-        } catch { status.textContent = 'Could not load configuration.'; }
+        } catch { status.textContent = 'Konfiguration konnte nicht geladen werden.'; }
       });
       page.querySelector('form').addEventListener('submit', async (event) => {
         event.preventDefault();
@@ -40,8 +44,8 @@
           config.SourceDirectory = source.value.trim();
           config.OutputDirectory = output.value.trim();
           await ApiClient.updatePluginConfiguration(id, config);
-          status.textContent = 'Saved. Run the import under Scheduled Tasks.';
-        } catch { status.textContent = 'Configuration could not be saved.'; }
+          status.textContent = 'Gespeichert. Der Import läuft täglich oder manuell unter Geplante Aufgaben.';
+        } catch { status.textContent = 'Konfiguration konnte nicht gespeichert werden.'; }
         finally { button.disabled = false; }
       });
     })();

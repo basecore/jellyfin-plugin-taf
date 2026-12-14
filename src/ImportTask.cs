@@ -1,53 +1,131 @@
+using MediaBrowser.Controller;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Taf;
 
-public sealed class ImportTask(ILogger<ImportTask> logger) : IScheduledTask
+public sealed class ImportTask(IServerApplicationPaths paths, ILogger<ImportTask> logger) : IScheduledTask
 {
+    private enum Result { Imported, CoverAdded, Skipped }
+
+    private static readonly byte[] PngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
+
     public string Name => "Import local TAF audiobooks";
-    public string Description => "Extract Ogg/Opus audio and copy matching PNG covers to a separate library folder.";
+    public string Description => "Find TAF files in your libraries, extract the Ogg/Opus audio and copy matching PNG covers to a separate audiobook folder.";
     public string Category => "TAF Importer";
     public string Key => "LocalTafImport";
-    public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => [];
+
+    public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() =>
+    [
+        new TaskTriggerInfo { Type = TaskTriggerInfoType.IntervalTrigger, IntervalTicks = TimeSpan.FromHours(24).Ticks }
+    ];
 
     public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
-        var config = Plugin.Instance?.Configuration ?? throw new InvalidOperationException("Plugin configuration unavailable.");
-        var source = Normalize(config.SourceDirectory);
-        var output = Normalize(config.OutputDirectory);
-        if (Contains(source, output) || Contains(output, source))
-            throw new InvalidOperationException("Source and output must be separate, non-nested directories.");
-        RequirePlainDirectory(source);
+        var plugin = Plugin.Instance ?? throw new InvalidOperationException("Plugin configuration unavailable.");
+        var config = plugin.Configuration;
+        var output = string.IsNullOrWhiteSpace(config.OutputDirectory)
+            ? Path.Combine(paths.DataPath, "taf-audiobooks")
+            : Normalize(config.OutputDirectory);
+        output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(output));
         Directory.CreateDirectory(output);
         RequirePlainDirectory(output);
+        if (config.LastOutputDirectory != output)
+        {
+            config.LastOutputDirectory = output;
+            plugin.UpdateConfiguration(config);
+        }
 
-        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
-        var files = Directory.EnumerateFiles(source, "*", options)
-            .Where(file => Path.GetExtension(file).Equals(".taf", StringComparison.OrdinalIgnoreCase)).ToArray();
-        int imported = 0, skipped = 0, failed = 0;
-        for (int i = 0; i < files.Length; i++)
+        logger.LogInformation("TAF output folder: {Output}", output);
+        var roots = ResolveRoots(config, output);
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            MatchCasing = MatchCasing.CaseInsensitive
+        };
+        var work = new List<(string File, string Root, string Prefix)>();
+        foreach (var (root, prefix) in roots)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            foreach (var file in Directory.EnumerateFiles(root, "*.taf", options))
+            {
+                if (!Contains(output, file)) work.Add((file, root, prefix));
+            }
+        }
+
+        int imported = 0, covers = 0, skipped = 0, failed = 0;
+        for (int i = 0; i < work.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (file, root, prefix) = work[i];
             try
             {
-                if (await ImportOne(files[i], source, output, cancellationToken)) imported++;
-                else skipped++;
+                switch (await ImportOne(file, root, prefix, output, cancellationToken))
+                {
+                    case Result.Imported: imported++; break;
+                    case Result.CoverAdded: covers++; break;
+                    default: skipped++; break;
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 failed++;
-                logger.LogWarning(ex, "TAF could not be imported: {File}", files[i]);
+                logger.LogWarning(ex, "TAF could not be imported: {File}", file);
             }
-            progress.Report(100.0 * (i + 1) / files.Length);
+            progress.Report(100.0 * (i + 1) / work.Count);
         }
-        logger.LogInformation("TAF import: {Imported} imported, {Skipped} existing, {Failed} failed", imported, skipped, failed);
+
+        logger.LogInformation(
+            "TAF import: {Found} found, {Imported} imported, {Covers} covers added, {Skipped} unchanged, {Failed} failed",
+            work.Count, imported, covers, skipped, failed);
         progress.Report(100);
+    }
+
+    private List<(string Root, string Prefix)> ResolveRoots(TafConfiguration config, string output)
+    {
+        if (!string.IsNullOrWhiteSpace(config.SourceDirectory))
+        {
+            var source = Normalize(config.SourceDirectory);
+            if (Contains(source, output) || Contains(output, source))
+                throw new InvalidOperationException("Source and output must be separate, non-nested directories.");
+            RequirePlainDirectory(source);
+            return [(source, string.Empty)];
+        }
+
+        var found = LibraryRoots()
+            .Where(root => !Contains(output, root))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        return found
+            .Where(root => !found.Any(other => other != root && Contains(other, root)))
+            .Select(root => (root, Path.GetFileName(root) is { Length: > 0 } leaf ? leaf : "root"))
+            .ToList();
+    }
+
+    private IEnumerable<string> LibraryRoots()
+    {
+        var views = paths.DefaultUserViewsPath;
+        if (!Directory.Exists(views)) yield break;
+        foreach (var link in Directory.EnumerateFiles(views, "*.mblink", SearchOption.AllDirectories))
+        {
+            string target;
+            try
+            {
+                target = File.ReadAllText(link).Trim();
+            }
+            catch (IOException)
+            {
+                continue;
+            }
+            if (Path.IsPathFullyQualified(target) && Directory.Exists(target))
+                yield return Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));
+        }
     }
 
     private static string Normalize(string path) => Path.IsPathFullyQualified(path)
         ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(path))
-        : throw new InvalidOperationException("Configure both absolute paths before importing.");
+        : throw new InvalidOperationException("Configure absolute paths only.");
 
     private static bool Contains(string root, string path) =>
         path.Equals(root, StringComparison.OrdinalIgnoreCase) ||
@@ -60,22 +138,34 @@ public sealed class ImportTask(ILogger<ImportTask> logger) : IScheduledTask
             throw new IOException($"Expected a non-symlink directory: {path}");
     }
 
-    private static async Task<bool> ImportOne(string file, string source, string output, CancellationToken ct)
+    private static async Task<Result> ImportOne(string file, string root, string prefix, string output, CancellationToken ct)
     {
         var name = Path.GetFileNameWithoutExtension(file);
-        if (name is "" or "." or ".." || name.StartsWith('.'))
+        if (name.Length == 0 || name.StartsWith('.'))
             throw new IOException("Empty or hidden title stem.");
         var origin = Path.GetDirectoryName(file)!;
+        var segments = Path.GetRelativePath(root, origin)
+            .Split(Path.DirectorySeparatorChar)
+            .Where(segment => segment.Length > 0 && segment != ".")
+            .ToList();
+        if (prefix.Length > 0) segments.Insert(0, prefix);
         var parent = output;
-        foreach (var segment in Path.GetRelativePath(source, origin).Split(Path.DirectorySeparatorChar))
+        foreach (var segment in segments)
         {
-            if (segment == ".") continue;
             parent = Path.Combine(parent, segment);
             Directory.CreateDirectory(parent);
             RequirePlainDirectory(parent);
         }
+
         var destination = Path.Combine(parent, name);
-        if (Directory.Exists(destination)) return false;
+        if (Directory.Exists(destination))
+        {
+            var existingCover = Path.Combine(destination, "cover.png");
+            if (!File.Exists(existingCover) && await TryCopyCover(origin, name, existingCover, ct))
+                return Result.CoverAdded;
+            return Result.Skipped;
+        }
+
         var stage = Path.Combine(parent, ".taf-import-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stage);
         try
@@ -93,32 +183,32 @@ public sealed class ImportTask(ILogger<ImportTask> logger) : IScheduledTask
             input.Position = 4096;
             await using (var audio = new FileStream(Path.Combine(stage, name + ".ogg"), FileMode.CreateNew))
                 await input.CopyToAsync(audio, ct);
-            var cover = Directory.EnumerateFiles(origin).FirstOrDefault(candidate =>
-                Path.GetFileNameWithoutExtension(candidate).Equals(name, StringComparison.Ordinal) &&
-                Path.GetExtension(candidate).Equals(".png", StringComparison.OrdinalIgnoreCase) &&
-                (File.GetAttributes(candidate) & FileAttributes.ReparsePoint) == 0);
-            if (cover is not null)
-            {
-                await using var image = File.OpenRead(cover);
-                var signature = new byte[8];
-                if (image.Length >= 8)
-                {
-                    await image.ReadExactlyAsync(signature, ct);
-                    if (signature.AsSpan().SequenceEqual(new byte[] {137, 80, 78, 71, 13, 10, 26, 10}))
-                    {
-                        image.Position = 0;
-                        await using var copy = new FileStream(Path.Combine(stage, "cover.png"), FileMode.CreateNew);
-                        await image.CopyToAsync(copy, ct);
-                    }
-                }
-            }
+            await TryCopyCover(origin, name, Path.Combine(stage, "cover.png"), ct);
             ct.ThrowIfCancellationRequested();
             Directory.Move(stage, destination);
-            return true;
+            return Result.Imported;
         }
         finally
         {
             if (Directory.Exists(stage)) Directory.Delete(stage, recursive: true);
         }
+    }
+
+    private static async Task<bool> TryCopyCover(string origin, string name, string target, CancellationToken ct)
+    {
+        var cover = Directory.EnumerateFiles(origin).FirstOrDefault(candidate =>
+            Path.GetFileNameWithoutExtension(candidate).Equals(name, StringComparison.Ordinal) &&
+            Path.GetExtension(candidate).Equals(".png", StringComparison.OrdinalIgnoreCase) &&
+            (File.GetAttributes(candidate) & FileAttributes.ReparsePoint) == 0);
+        if (cover is null) return false;
+        await using var image = File.OpenRead(cover);
+        if (image.Length < 8) return false;
+        var signature = new byte[8];
+        await image.ReadExactlyAsync(signature, ct);
+        if (!signature.AsSpan().SequenceEqual(PngSignature)) return false;
+        image.Position = 0;
+        await using var copy = new FileStream(target, FileMode.CreateNew);
+        await image.CopyToAsync(copy, ct);
+        return true;
     }
 }
