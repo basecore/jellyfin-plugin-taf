@@ -5,11 +5,15 @@
 <div id="tafConfig" data-role="page" class="page type-interior pluginConfigurationPage">
   <div data-role="content"><div class="content-primary">
     <h2>TAF Importer</h2>
-    <p>Standard: Das Plugin durchsucht alle Ordner deiner Jellyfin-Bibliotheken nach TAF-Dateien und legt die Audiobooks im Jellyfin-Datenordner ab. Beide Felder sind optional.</p>
+    <h3>Streaming-Test (experimentell)</h3>
+    <p>Trage eine einzelne TAF-Datei ein. Der Import legt dann nur eine winzige .strm-Datei an, die auf den Stream des Plugins zeigt. Es wird keine Audiodatei kopiert.</p>
     <form>
+      <p><label for="tafTest">Test-TAF-Datei (absoluter Pfad)</label><br><input is="emby-input" id="tafTest" placeholder="/share/music/Tonies/TAF/Beispiel.taf"></p>
+      <p><label for="tafUrl">Jellyfin-Adresse für den Stream</label><br><input is="emby-input" id="tafUrl" placeholder="http://127.0.0.1:8096"></p>
+      <h3>Ogg-Extraktion (nicht für große Sammlungen)</h3>
+      <p><label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" id="tafExtract"><span>TAF-Dateien als .ogg kopieren (belegt zusätzlichen Speicher)</span></label></p>
       <p><label for="tafSource">Nur diesen Quellordner durchsuchen (optional)</label><br><input is="emby-input" id="tafSource" placeholder="leer = alle Bibliotheksordner"></p>
       <p><label for="tafOutput">Ausgabeordner (optional, beschreibbar)</label><br><input is="emby-input" id="tafOutput" placeholder="leer = Jellyfin-Datenordner/taf-audiobooks"></p>
-      <p>Absolute Pfade aus Sicht des Jellyfin-Servers verwenden.</p>
       <p>Letzter Ausgabeordner: <strong id="tafLast">noch kein Import gelaufen</strong></p>
       <button is="emby-button" type="submit" class="raised button-submit block" disabled>Speichern</button>
       <p role="status" aria-live="polite"></p>
@@ -19,6 +23,9 @@
     (() => {
       const page = document.querySelector('#tafConfig');
       const id = '3fb7aaf1-27f0-4772-a45d-b443abad4e95';
+      const test = page.querySelector('#tafTest');
+      const url = page.querySelector('#tafUrl');
+      const extract = page.querySelector('#tafExtract');
       const source = page.querySelector('#tafSource');
       const output = page.querySelector('#tafOutput');
       const last = page.querySelector('#tafLast');
@@ -29,6 +36,9 @@
         button.disabled = true;
         try {
           config = await ApiClient.getPluginConfiguration(id);
+          test.value = config.TestFile || '';
+          url.value = config.ServerUrl || 'http://127.0.0.1:8096';
+          extract.checked = !!config.EnableExtraction;
           source.value = config.SourceDirectory || '';
           output.value = config.OutputDirectory || '';
           last.textContent = config.LastOutputDirectory || 'noch kein Import gelaufen';
@@ -41,10 +51,13 @@
         if (!config) return;
         button.disabled = true;
         try {
+          config.TestFile = test.value.trim();
+          config.ServerUrl = url.value.trim() || 'http://127.0.0.1:8096';
+          config.EnableExtraction = extract.checked;
           config.SourceDirectory = source.value.trim();
           config.OutputDirectory = output.value.trim();
           await ApiClient.updatePluginConfiguration(id, config);
-          status.textContent = 'Gespeichert. Der Import läuft täglich oder manuell unter Geplante Aufgaben.';
+          status.textContent = 'Gespeichert. Starte den Import unter Geplante Aufgaben.';
         } catch { status.textContent = 'Konfiguration konnte nicht gespeichert werden.'; }
         finally { button.disabled = false; }
       });

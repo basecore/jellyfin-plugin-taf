@@ -11,14 +11,11 @@ public sealed class ImportTask(IServerApplicationPaths paths, ILogger<ImportTask
     private static readonly byte[] PngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
 
     public string Name => "Import local TAF audiobooks";
-    public string Description => "Find TAF files in your libraries, extract the Ogg/Opus audio and copy matching PNG covers to a separate audiobook folder.";
+    public string Description => "Optional extraction of TAF audio and the streaming test stub. Does nothing unless enabled in the plugin settings.";
     public string Category => "TAF Importer";
     public string Key => "LocalTafImport";
 
-    public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() =>
-    [
-        new TaskTriggerInfo { Type = TaskTriggerInfoType.IntervalTrigger, IntervalTicks = TimeSpan.FromHours(24).Ticks }
-    ];
+    public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => [];
 
     public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
@@ -37,6 +34,16 @@ public sealed class ImportTask(IServerApplicationPaths paths, ILogger<ImportTask
         }
 
         logger.LogInformation("TAF output folder: {Output}", output);
+        if (!string.IsNullOrWhiteSpace(config.TestFile))
+            await WriteStreamingTest(plugin, config, output, cancellationToken);
+
+        if (!config.EnableExtraction)
+        {
+            logger.LogInformation("TAF extraction is disabled in the plugin settings.");
+            progress.Report(100);
+            return;
+        }
+
         var roots = ResolveRoots(config, output);
         var options = new EnumerationOptions
         {
@@ -80,6 +87,29 @@ public sealed class ImportTask(IServerApplicationPaths paths, ILogger<ImportTask
             "TAF import: {Found} found, {Imported} imported, {Covers} covers added, {Skipped} unchanged, {Failed} failed",
             work.Count, imported, covers, skipped, failed);
         progress.Report(100);
+    }
+
+    private async Task WriteStreamingTest(Plugin plugin, TafConfiguration config, string output, CancellationToken ct)
+    {
+        var file = Normalize(config.TestFile);
+        if (!file.EndsWith(".taf", StringComparison.OrdinalIgnoreCase) || !File.Exists(file))
+            throw new InvalidOperationException("The test file must be an existing .taf file.");
+        if (string.IsNullOrWhiteSpace(config.ServerUrl))
+            throw new InvalidOperationException("The server URL is empty.");
+        if (string.IsNullOrEmpty(config.Secret))
+        {
+            config.Secret = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+            plugin.UpdateConfiguration(config);
+        }
+
+        var name = Path.GetFileNameWithoutExtension(file);
+        var folder = Path.Combine(output, "streaming-test", name);
+        Directory.CreateDirectory(folder);
+        var stub = Path.Combine(folder, name + ".strm");
+        await File.WriteAllTextAsync(stub, TafLinks.BuildUrl(config.ServerUrl, file, config.Secret), ct);
+        var cover = Path.Combine(folder, "cover.png");
+        if (!File.Exists(cover)) await TryCopyCover(Path.GetDirectoryName(file)!, name, cover, ct);
+        logger.LogInformation("TAF streaming test stub written: {Stub}", stub);
     }
 
     private List<(string Root, string Prefix)> ResolveRoots(TafConfiguration config, string output)

@@ -10,6 +10,10 @@ public sealed class TafConfiguration : BasePluginConfiguration
     public string SourceDirectory { get; set; } = string.Empty;
     public string OutputDirectory { get; set; } = string.Empty;
     public string LastOutputDirectory { get; set; } = string.Empty;
+    public bool EnableExtraction { get; set; }
+    public string TestFile { get; set; } = string.Empty;
+    public string ServerUrl { get; set; } = "http://127.0.0.1:8096";
+    public string Secret { get; set; } = string.Empty;
 }
 
 public sealed class Plugin : BasePlugin<TafConfiguration>, IHasWebPages
